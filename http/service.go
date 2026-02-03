@@ -4,10 +4,10 @@ package httpd
 
 import (
 	"encoding/json"
-	"io"
 	"log"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"strings"
 
 	store "github.com/otoolep/hraftd/store"
@@ -36,6 +36,8 @@ type Service struct {
 	addr string
 	ln   net.Listener
 
+	leaderProxy *httputil.ReverseProxy
+
 	store Store
 }
 
@@ -49,6 +51,19 @@ func New(addr string, store Store) *Service {
 
 // Start starts the service.
 func (s *Service) Start() error {
+	director := func(req *http.Request) {
+		// Rewrite the request URL to the target host
+		status, _ := s.store.Status()
+		req.URL.Host = strings.Replace(status.Leader.Address, ":12", ":11", 1) // FIXME
+		req.URL.Scheme = "http" // TODO
+
+		// log.Println("proxying to: ", req.URL.String())
+
+		// You can also add or modify headers
+		// req.Header.Add("X-Proxy-Header", "golang-reverse-proxy")
+	}
+	s.leaderProxy = &httputil.ReverseProxy{Director: director}
+
 	server := http.Server{
 		Handler: s,
 	}
@@ -156,8 +171,16 @@ func (s *Service) handleKeyRequest(w http.ResponseWriter, r *http.Request) {
 		return parts[2]
 	}
 
+	status, _ := s.store.Status()
+	if status.Leader.ID != status.Me.ID && (r.Method == http.MethodDelete || r.Method == http.MethodPost) {
+		// Proxy request to leader
+		s.leaderProxy.ServeHTTP(w, r)
+		return
+	}
+
 	switch r.Method {
-	case "GET":
+	case http.MethodGet:
+		// TODO: proxy to leader if "Weak" consistency mode: https://rqlite.io/docs/api/read-consistency/#weak
 		k := getKey()
 		if k == "" {
 			w.WriteHeader(http.StatusBadRequest)
@@ -173,9 +196,13 @@ func (s *Service) handleKeyRequest(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		io.WriteString(w, string(b))
+		_, err = w.Write(b)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 
-	case "POST":
+	case http.MethodPost:
 		// Read the value from the POST body.
 		m := map[string]string{}
 		if err := json.NewDecoder(r.Body).Decode(&m); err != nil {
@@ -189,7 +216,7 @@ func (s *Service) handleKeyRequest(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-	case "DELETE":
+	case http.MethodDelete:
 		k := getKey()
 		if k == "" {
 			w.WriteHeader(http.StatusBadRequest)
