@@ -5,10 +5,14 @@ package httpd
 import (
 	"encoding/json"
 	"log"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	store "github.com/otoolep/hraftd/store"
 )
@@ -201,6 +205,40 @@ func (s *Service) handleKeyRequest(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
+
+		// Perf test
+		log.Println("Setting keys...")
+
+		wg := &sync.WaitGroup{}
+		mut := &sync.Mutex{}
+		var elapsed time.Duration
+
+		// Spawn 100 workers that each Put 1000 random keys
+		start := time.Now()
+		for range 100 {
+			wg.Go(func() {
+				for range 1000 {
+					key := strconv.FormatInt(int64(rand.IntN(1000)), 10)
+					value := strconv.FormatInt(int64(rand.IntN(1000000)), 10)
+
+					start := time.Now()
+					// s.store.Set(key, value)
+
+					_, err := http.Post("http://127.0.0.1:11000/key/0", "application/json", strings.NewReader(`{"`+key+`":"`+value+`"}`))
+					if err != nil {
+						log.Println(err)
+					}
+					end := time.Now()
+
+					mut.Lock()
+					elapsed += end.Sub(start)
+					mut.Unlock()
+				}
+			})
+		}
+
+		wg.Wait()
+		log.Println("Done setting keys. Wall clock elapsed:", time.Since(start), "\nAvg Set:", elapsed / 100000)
 
 	case http.MethodPost:
 		// Read the value from the POST body.
