@@ -50,6 +50,7 @@ type StoreStatus struct {
 type Store struct {
 	RaftDir  string
 	RaftBind string
+	me       Node
 	inmem    bool
 
 	mu sync.Mutex
@@ -86,6 +87,7 @@ func (s *Store) Open(enableSingle bool, localID string) error {
 	if err != nil {
 		return err
 	}
+	s.me = Node{ID: localID, Address: s.RaftBind}
 
 	// Create the snapshot store. This allows the Raft to truncate the log.
 	snapshots, err := raft.NewFileSnapshotStore(s.RaftDir, retainSnapshotCount, os.Stderr)
@@ -225,9 +227,6 @@ func (s *Store) Status() (StoreStatus, error) {
 
 	servers := s.raft.GetConfiguration().Configuration().Servers
 	followers := []Node{}
-	me := Node{
-		Address: s.RaftBind,
-	}
 	for _, server := range servers {
 		if server.ID != leaderId {
 			followers = append(followers, Node{
@@ -235,17 +234,10 @@ func (s *Store) Status() (StoreStatus, error) {
 				Address: string(server.Address),
 			})
 		}
-
-		if string(server.Address) == s.RaftBind {
-			me = Node{
-				ID:      string(server.ID),
-				Address: string(server.Address),
-			}
-		}
 	}
 
 	status := StoreStatus{
-		Me:        me,
+		Me:        s.me,
 		Leader:    leader,
 		Followers: followers,
 	}
